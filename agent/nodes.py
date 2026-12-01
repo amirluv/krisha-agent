@@ -12,6 +12,7 @@ import config
 from agent.state import AgentState
 from rag.retriever import retrieve_similar_listings
 from data.database import get_price_stats, get_total_count
+from data.analytics import fetch_price_series
 
 client = OpenAI(api_key=config.OPENAI_API_KEY)
 
@@ -388,7 +389,7 @@ def _fetch_market_price_m2(rooms: int = 0, district: str = "", area: float = 0) 
     Приоритет источников:
     1. SQLite база (если есть ≥50 объявлений) — самые точные данные
     2. Live скрапинг первой страницы Krisha по району (~22 объявления)
-    3. Krisha Analytics API по всему Алматы (fallback)
+    3. Krisha Analytics API по району (или по всему Алматы, если район не распознан)
     """
     # --- Источник 1: локальная SQLite база ---
     if get_total_count() >= 50:
@@ -413,19 +414,9 @@ def _fetch_market_price_m2(rooms: int = 0, district: str = "", area: float = 0) 
 
     # --- Источник 3: Krisha Analytics API ---
     try:
-        resp = requests.get(
-            config.KRISHA_ANALYTICS_URL,
-            params={"id": 0, "rooms": rooms if rooms else "", "buildingType": "", "mode": "long", "geo": 2},
-            headers=HEADERS, timeout=10,
-        )
-        raw = resp.json()
-        series = raw if isinstance(raw, list) else []
-        almaty = [p for p in series if p.get("geo") == 2]
-        series = almaty if almaty else series
-        recent = series[-24:] if len(series) >= 24 else series
-        prices = [p["average_kzt"] for p in recent if p.get("average_kzt")]
-        if not prices:
-            raise ValueError()
+        series, geo_title = fetch_price_series(district, rooms)
+        recent = series[-24:]
+        prices = [p["average_kzt"] for p in recent]
         avg = sum(prices) / len(prices)
         median = sorted(prices)[len(prices) // 2]
         trend = 0.0
@@ -433,7 +424,7 @@ def _fetch_market_price_m2(rooms: int = 0, district: str = "", area: float = 0) 
             r_avg = sum(prices[-4:]) / 4
             p_avg = sum(prices[-8:-4]) / 4
             trend = round((r_avg - p_avg) / p_avg * 100, 2) if p_avg else 0.0
-        return avg, median, trend, len(prices), "Krisha Analytics API (весь Алматы, 6 мес.)"
+        return avg, median, trend, len(prices), f"Krisha Analytics API ({geo_title}, 6 мес.)"
     except Exception:
         return 800_000.0, 800_000.0, 0.0, 0, "fallback (нет данных)"
 
