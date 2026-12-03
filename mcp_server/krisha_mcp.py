@@ -17,7 +17,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from fastmcp import FastMCP
 import config
-from data.analytics import fetch_price_series
 
 mcp = FastMCP("KrishaAgent MCP Server")
 
@@ -104,22 +103,40 @@ def search_listings(
 @mcp.tool()
 def get_price_statistics(district: str = "", rooms: int = 0) -> str:
     """
-    Возвращает статистику цен на квартиры по району Алматы или по всему городу.
+    Возвращает статистику цен на квартиры по рынку Алматы.
     Использует исторические данные Krisha Analytics API.
 
     Args:
-        district: Район Алматы, например "Бостандыкский" (пустая строка = весь город)
+        district: Район Алматы (пустая строка = весь город)
         rooms: Количество комнат (0 = все типы)
 
     Returns:
         JSON с ценовой статистикой: avg_price_m2, median, trend и т.д.
     """
     try:
-        series, geo_title = fetch_price_series(district, rooms)
+        params = {
+            "id": 0,
+            "rooms": rooms if rooms else "",
+            "buildingType": "",
+            "mode": "long",
+            "geo": 2,  # Алматы
+        }
+        resp = requests.get(
+            config.KRISHA_ANALYTICS_URL, params=params, headers=HEADERS, timeout=10
+        )
+        resp.raise_for_status()
+        data = resp.json()
 
-        # Берём последние 24 недельные точки (~6 месяцев)
-        recent = series[-24:]
-        prices = [p["average_kzt"] for p in recent]
+        # Берём последние 24 точки (~6 месяцев)
+        series = data.get("data", {}).get("series", [])
+        if not series:
+            raise ValueError("нет данных")
+
+        recent = series[-24:] if len(series) >= 24 else series
+        prices = [p["value"] for p in recent if p.get("value")]
+
+        if not prices:
+            raise ValueError("нет цен")
 
         sorted_prices = sorted(prices)
         avg = sum(prices) / len(prices)
@@ -135,10 +152,8 @@ def get_price_statistics(district: str = "", rooms: int = 0) -> str:
         last_price = prices[-1]
 
         stats = {
-            "district": geo_title,
+            "district": district or "Алматы (весь город)",
             "rooms": rooms or "все",
-            "as_of": recent[-1]["last_updated"],
-            "listings_in_sample": recent[-1].get("total"),
             "avg_price_m2": round(avg),
             "median_price_m2": round(median),
             "min_price_m2": round(sorted_prices[0]),
